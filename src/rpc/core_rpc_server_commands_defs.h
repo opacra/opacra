@@ -553,7 +553,8 @@ namespace cryptonote
         KV_SERIALIZE(unlocked)
         KV_SERIALIZE(height)
         KV_SERIALIZE_VAL_POD_AS_BLOB(txid)
-        KV_SERIALIZE_OPT(dev_fund, false)
+        if (is_store) { KV_SERIALIZE(dev_fund) }
+        else { KV_SERIALIZE_OPT(dev_fund, false) }
       END_KV_SERIALIZE_MAP()
     };
 
@@ -599,7 +600,8 @@ namespace cryptonote
         KV_SERIALIZE(unlocked)
         KV_SERIALIZE(height)
         KV_SERIALIZE(txid)
-        KV_SERIALIZE_OPT(dev_fund, false)
+        if (is_store) { KV_SERIALIZE(dev_fund) }
+        else { KV_SERIALIZE_OPT(dev_fund, false) }
       END_KV_SERIALIZE_MAP()
     };
 

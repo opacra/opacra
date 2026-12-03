@@ -68,6 +68,7 @@
 #include "serialization/containers.h"
 
 #include "wallet_errors.h"
+#include "fund_output_index.h"
 #include "common/password.h"
 #include "node_rpc_proxy.h"
 #include "message_store.h"
@@ -1374,11 +1375,13 @@ private:
         return;
       }
       a & m_background_sync_data;
+      if (ver < 32) { m_fund_output_index.clear(); return; }
+      a & m_fund_output_index;
     }
 
     BEGIN_SERIALIZE_OBJECT()
       MAGIC_FIELD("opacra wallet cache")
-      VERSION_FIELD(2)
+      VERSION_FIELD(3)
       FIELD(m_blockchain)
       FIELD(m_transfers)
       FIELD(m_account_public_address)
@@ -1416,6 +1419,8 @@ private:
         return true;
       }
       FIELD(m_background_sync_data)
+      if (version < 3) { m_fund_output_index.clear(); return true; }
+      FIELD(m_fund_output_index)
     END_SERIALIZE()
 
     /*!
@@ -1983,7 +1988,9 @@ private:
     std::string m_keys_file;
     std::string m_mms_file;
     const std::unique_ptr<epee::net_utils::http::abstract_http_client> m_http_client;
+    void check_fund_rings(const std::vector<std::vector<get_outs_entry>>& outs, const std::vector<size_t>& selected_transfers) const;
     hashchain m_blockchain;
+    fund_output_index m_fund_output_index;
     serializable_unordered_map<crypto::hash, unconfirmed_transfer_details> m_unconfirmed_txs;
     serializable_unordered_map<crypto::hash, confirmed_transfer_details> m_confirmed_txs;
     serializable_unordered_multimap<crypto::hash, pool_payment_details> m_unconfirmed_payments;
@@ -2137,7 +2144,7 @@ private:
     background_sync_data_t m_background_sync_data;
   };
 }
-BOOST_CLASS_VERSION(tools::wallet2, 31)
+BOOST_CLASS_VERSION(tools::wallet2, 32)
 BOOST_CLASS_VERSION(tools::wallet2::transfer_details, 12)
 BOOST_CLASS_VERSION(tools::wallet2::multisig_info, 1)
 BOOST_CLASS_VERSION(tools::wallet2::multisig_info::LR, 0)

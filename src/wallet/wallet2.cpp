@@ -3044,6 +3044,16 @@ void wallet2::process_new_blockchain_entry(const cryptonote::block& b, const cry
       "block transactions=" + std::to_string(bche.txs.size()) +
       " not match with daemon response size=" + std::to_string(parsed_block.o_indices.indices.size()));
 
+  if (height == 1 && m_fund_output_index.size() == 0 && m_blockchain.size() == 1)
+    m_fund_output_index.genesis(m_blockchain[0]);
+  THROW_WALLET_EXCEPTION_IF(height != m_blockchain.size() || m_blockchain.size() <= m_blockchain.offset() ||
+    b.prev_id != m_blockchain[m_blockchain.size()-1], error::wallet_internal_error,
+    "Fund output classification: missing previous block hash");
+  m_fund_output_index.append(m_nettype, b, bl_id, height);
+  auto fund_index_rollback = epee::misc_utils::create_scope_leave_handler([&, this]() {
+    if (m_blockchain.size() == height)
+      m_fund_output_index.detach(height, b.prev_id);
+  });
   //handle transactions from new block
     
   //optimization: seeking only for blocks that are not older then the wallet creation time plus 1 day. 1 day is for possible user incorrect time setup
@@ -3974,6 +3984,8 @@ void wallet2::process_pool_state(const std::vector<std::tuple<cryptonote::transa
 //----------------------------------------------------------------------------------------------------
 bool wallet2::fast_refresh(uint64_t stop_height, uint64_t &blocks_start_height, std::list<crypto::hash> &short_chain_history, bool force, uint64_t max_pulls)
 {
+  if (!force) return true; // Fund index requires normal full-block refresh.
+
   std::vector<crypto::hash> hashes;
   uint64_t num_pulls = 0;
 
@@ -4248,6 +4260,7 @@ void wallet2::refresh(bool trusted_daemon, uint64_t start_height, uint64_t & blo
           cryptonote::block b;
           generate_genesis(b);
           m_blockchain.clear();
+          m_fund_output_index.clear();
           m_blockchain.push_back(get_block_hash(b));
           short_chain_history.clear();
           get_short_chain_history(short_chain_history);
@@ -4498,6 +4511,10 @@ wallet2::detached_blockchain_data wallet2::detach_blockchain(uint64_t height, st
     for (size_t i = height; i < m_blockchain.size(); ++i)
       dbd.detached_blockchain.push_back(m_blockchain[i]);
     blocks_detached = m_blockchain.size() - height;
+    if (height > m_blockchain.offset() && m_fund_output_index.complete(m_blockchain.size(), m_blockchain[m_blockchain.size()-1]))
+      m_fund_output_index.detach(height, m_blockchain[height-1]);
+    else
+      m_fund_output_index.clear();
     m_blockchain.crop(height);
     MDEBUG(blocks_detached << " blocks detached / expected " << dbd.detached_blockchain.size());
   }
@@ -4560,6 +4577,7 @@ bool wallet2::deinit()
 bool wallet2::clear()
 {
   m_blockchain.clear();
+  m_fund_output_index.clear();
   m_transfers.clear();
   m_key_images.clear();
   m_pub_keys.clear();
@@ -4585,6 +4603,7 @@ bool wallet2::clear()
 void wallet2::clear_soft(bool keep_key_images)
 {
   m_blockchain.clear();
+  m_fund_output_index.clear();
   m_transfers.clear();
   if (!keep_key_images)
     m_key_images.clear();
@@ -9297,8 +9316,24 @@ bool wallet2::is_background_keys_file_locked() const
   return m_background_keys_file_locker->locked();
 }
 
+void wallet2::check_fund_rings(const std::vector<std::vector<get_outs_entry>>& outs, const std::vector<size_t>& selected_transfers) const
+{
+  THROW_WALLET_EXCEPTION_IF(m_light_wallet || m_blockchain.size() <= m_blockchain.offset() ||
+    !m_fund_output_index.complete(m_blockchain.size(), m_blockchain[m_blockchain.size()-1]),
+    error::wallet_internal_error, "Fund output classification incomplete: full rescan required");
+  THROW_WALLET_EXCEPTION_IF(outs.size() != selected_transfers.size(), error::wallet_internal_error,
+    "Fund output classification: ring count mismatch");
+  for (size_t ring = 0; ring < outs.size(); ++ring)
+    for (const auto &member : outs[ring])
+      THROW_WALLET_EXCEPTION_IF(std::get<0>(member) != m_transfers.at(selected_transfers[ring]).m_global_output_index &&
+        m_fund_output_index.contains(std::get<1>(member)), error::wallet_internal_error,
+        "Prepared ring contains a development fund output");
+}
+
 bool wallet2::tx_add_fake_output(std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs, uint64_t global_index, const crypto::public_key& output_public_key, const rct::key& mask, uint64_t real_index, bool unlocked, std::unordered_set<crypto::public_key> &valid_public_keys_cache) const
 {
+  if (m_fund_output_index.contains(output_public_key)) return false;
+
   if (!unlocked) // don't add locked outs
     return false;
   if (global_index == real_index) // don't re-add real one
@@ -9327,6 +9362,7 @@ bool wallet2::tx_add_fake_output(std::vector<std::vector<tools::wallet2::get_out
 }
 
 void wallet2::light_wallet_get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> &outs, const std::vector<size_t> &selected_transfers, size_t fake_outputs_count) {
+  THROW_WALLET_EXCEPTION_IF(true, error::wallet_internal_error, "Light-wallet ring selection is disabled");
   
   MDEBUG("LIGHTWALLET - Getting random outs");
       
@@ -9482,10 +9518,12 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
   LOG_PRINT_L2("fake_outputs_count: " << fake_outputs_count);
   outs.clear();
 
-  if(m_light_wallet && fake_outputs_count > 0) {
-    light_wallet_get_outs(outs, selected_transfers, fake_outputs_count);
-    return;
-  }
+  THROW_WALLET_EXCEPTION_IF(m_light_wallet, error::wallet_internal_error,
+    "Light-wallet ring selection is disabled");
+  THROW_WALLET_EXCEPTION_IF(m_blockchain.size() <= m_blockchain.offset() ||
+    !m_fund_output_index.complete(m_blockchain.size(), m_blockchain[m_blockchain.size()-1]),
+    error::wallet_internal_error, "Fund output classification incomplete: full rescan required");
+  m_fund_output_index.prepare();
 
   if (fake_outputs_count > 0)
   {
@@ -9494,6 +9532,8 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     uint64_t height;
     boost::optional<std::string> result = m_node_rpc_proxy.get_height(height);
     THROW_WALLET_EXCEPTION_IF(result, error::wallet_internal_error, "Failed to get height");
+    THROW_WALLET_EXCEPTION_IF(height > m_fund_output_index.size(), error::wallet_internal_error,
+      "Fund output classification behind node: refresh before preparing a transaction");
     bool is_shortly_after_segregation_fork = height >= segregation_fork_height && height < segregation_fork_height + SEGREGATION_FORK_VICINITY;
     bool is_after_segregation_fork = height >= segregation_fork_height;
 
@@ -9993,6 +10033,9 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       THROW_WALLET_EXCEPTION_IF(chunk_daemon_resp.outs.size() != chunk_req.outputs.size(), error::wallet_internal_error,
         "daemon returned wrong response for get_outs.bin, wrong amounts count = " +
         std::to_string(chunk_daemon_resp.outs.size()) + ", expected " +  std::to_string(chunk_req.outputs.size()));
+      for (const auto &candidate : chunk_daemon_resp.outs)
+        THROW_WALLET_EXCEPTION_IF(candidate.height >= m_fund_output_index.size(), error::wallet_internal_error,
+          "Fund output classification behind candidate: refresh before preparing a transaction");
       check_rpc_cost("/get_outs.bin", chunk_daemon_resp.credits, pre_call_credits, chunk_daemon_resp.outs.size() * COST_PER_OUT);
 
       offset += chunk_size;
@@ -10069,6 +10112,8 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
                   if (req.outputs[i].index == out)
                   {
                     LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << req.outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << daemon_resp.outs[i].unlocked << ", key " << daemon_resp.outs[i].key << " (from existing ring)");
+                    THROW_WALLET_EXCEPTION_IF(daemon_resp.outs[i].dev_fund || m_fund_output_index.contains(daemon_resp.outs[i].key),
+                      error::wallet_internal_error, "Reused ring contains a development fund output");
                     tx_add_fake_output(outs, req.outputs[i].index, daemon_resp.outs[i].key, daemon_resp.outs[i].mask, td.m_global_output_index, daemon_resp.outs[i].unlocked, valid_public_keys_cache);
                     found = true;
                     break;
@@ -10184,6 +10229,8 @@ void wallet2::transfer_selected(const std::vector<cryptonote::tx_destination_ent
 
   if (outs.empty())
     get_outs(outs, selected_transfers, fake_outputs_count, false, valid_public_keys_cache); // may throw
+  check_fund_rings(outs, selected_transfers);
+
 
   //prepare inputs
   LOG_PRINT_L2("preparing outputs");
@@ -10405,6 +10452,8 @@ void wallet2::transfer_selected_rct(std::vector<cryptonote::tx_destination_entry
 
   if (outs.empty())
     get_outs(outs, selected_transfers, fake_outputs_count, all_rct, valid_public_keys_cache); // may throw
+  check_fund_rings(outs, selected_transfers);
+
 
   //prepare inputs
   LOG_PRINT_L2("preparing outputs");
@@ -14786,6 +14835,7 @@ void wallet2::process_background_cache(const background_sync_data_t &background_
   }
 
   m_blockchain = background_synced_chain;
+  m_fund_output_index.clear(); // Background cache does not carry authenticated index state.
   m_last_block_reward = last_block_reward;
 
   MDEBUG("Finished processing background sync data");
@@ -15113,6 +15163,7 @@ std::tuple<size_t,crypto::hash,std::vector<crypto::hash>> wallet2::export_blockc
 void wallet2::import_blockchain(const std::tuple<size_t, crypto::hash, std::vector<crypto::hash>> &bc)
 {
   m_blockchain.clear();
+  m_fund_output_index.clear();
   if (std::get<0>(bc))
   {
     for (size_t n = std::get<0>(bc); n > 0; --n)
