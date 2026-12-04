@@ -3049,9 +3049,16 @@ void wallet2::process_new_blockchain_entry(const cryptonote::block& b, const cry
   THROW_WALLET_EXCEPTION_IF(height != m_blockchain.size() || m_blockchain.size() <= m_blockchain.offset() ||
     b.prev_id != m_blockchain[m_blockchain.size()-1], error::wallet_internal_error,
     "Fund output classification: missing previous block hash");
-  m_fund_output_index.append(m_nettype, b, bl_id, height);
+  // An incomplete index (cache from an older wallet, or a hash chain reset) must not stop
+  // the wallet from syncing: blocks are still processed, and sending stays refused with
+  // "full rescan required" until a full rescan rebuilds the index from genesis.
+  const bool fund_index_live = m_fund_output_index.complete(height, b.prev_id);
+  if (fund_index_live)
+    m_fund_output_index.append(m_nettype, b, bl_id, height);
+  else if (height % 1000 == 0)
+    MWARNING("Fund output classification incomplete: a full rescan is required before sending");
   auto fund_index_rollback = epee::misc_utils::create_scope_leave_handler([&, this]() {
-    if (m_blockchain.size() == height)
+    if (fund_index_live && m_blockchain.size() == height)
       m_fund_output_index.detach(height, b.prev_id);
   });
   //handle transactions from new block
@@ -6801,7 +6808,8 @@ void wallet2::process_background_cache_on_open()
   {
     const background_sync_data_t background_sync_data = m_background_sync_data;
     const hashchain blockchain = m_blockchain;
-    process_background_cache(background_sync_data, blockchain, m_last_block_reward);
+    const fund_output_index fund_index = m_fund_output_index;
+    process_background_cache(background_sync_data, blockchain, m_last_block_reward, fund_index);
 
     // Reset the background cache after processing
     reset_background_sync_data(m_background_sync_data);
@@ -6848,7 +6856,7 @@ void wallet2::process_background_cache_on_open()
     background_w2->prepare_file_names(background_wallet_file);
     background_w2->load_wallet_cache(true/*use_fs*/);
 
-    process_background_cache(background_w2->m_background_sync_data, background_w2->m_blockchain, background_w2->m_last_block_reward);
+    process_background_cache(background_w2->m_background_sync_data, background_w2->m_blockchain, background_w2->m_last_block_reward, background_w2->m_fund_output_index);
 
     // Reset the background cache after processing
     store_background_cache(m_custom_background_key.get(), true/*do_reset_background_sync_data*/);
@@ -9532,7 +9540,11 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
     uint64_t height;
     boost::optional<std::string> result = m_node_rpc_proxy.get_height(height);
     THROW_WALLET_EXCEPTION_IF(result, error::wallet_internal_error, "Failed to get height");
-    THROW_WALLET_EXCEPTION_IF(height > m_fund_output_index.size(), error::wallet_internal_error,
+    // A wallet a few blocks behind its node may still send. A fund output in a block the
+    // wallet has not classified yet is inside its coinbase unlock window, so it cannot be a
+    // valid ring member; candidates from those blocks are skipped below anyway.
+    static_assert(FUND_INDEX_MAX_LAG < CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW, "fund index lag must stay inside the coinbase unlock window");
+    THROW_WALLET_EXCEPTION_IF(height > m_fund_output_index.size() + FUND_INDEX_MAX_LAG, error::wallet_internal_error,
       "Fund output classification behind node: refresh before preparing a transaction");
     bool is_shortly_after_segregation_fork = height >= segregation_fork_height && height < segregation_fork_height + SEGREGATION_FORK_VICINITY;
     bool is_after_segregation_fork = height >= segregation_fork_height;
@@ -10033,9 +10045,6 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
       THROW_WALLET_EXCEPTION_IF(chunk_daemon_resp.outs.size() != chunk_req.outputs.size(), error::wallet_internal_error,
         "daemon returned wrong response for get_outs.bin, wrong amounts count = " +
         std::to_string(chunk_daemon_resp.outs.size()) + ", expected " +  std::to_string(chunk_req.outputs.size()));
-      for (const auto &candidate : chunk_daemon_resp.outs)
-        THROW_WALLET_EXCEPTION_IF(candidate.height >= m_fund_output_index.size(), error::wallet_internal_error,
-          "Fund output classification behind candidate: refresh before preparing a transaction");
       check_rpc_cost("/get_outs.bin", chunk_daemon_resp.credits, pre_call_credits, chunk_daemon_resp.outs.size() * COST_PER_OUT);
 
       offset += chunk_size;
@@ -10143,7 +10152,7 @@ void wallet2::get_outs(std::vector<std::vector<tools::wallet2::get_outs_entry>> 
         // Try adding this output's information to result ring if output isn't invalid
         LOG_PRINT_L2("Index " << i << "/" << requested_outputs_count << ": idx " << req.outputs[i].index << " (real " << td.m_global_output_index << "), unlocked " << daemon_resp.outs[i].unlocked << (daemon_resp.outs[i].dev_fund ? ", development fund output" : "") << ", key " << daemon_resp.outs[i].key);
         // Opacra: a development fund output is not used as a decoy (its spends are public)
-        tx_add_fake_output(outs, req.outputs[i].index, daemon_resp.outs[i].key, daemon_resp.outs[i].mask, td.m_global_output_index, daemon_resp.outs[i].unlocked && !daemon_resp.outs[i].dev_fund, valid_public_keys_cache);
+        tx_add_fake_output(outs, req.outputs[i].index, daemon_resp.outs[i].key, daemon_resp.outs[i].mask, td.m_global_output_index, daemon_resp.outs[i].unlocked && !daemon_resp.outs[i].dev_fund && daemon_resp.outs[i].height < m_fund_output_index.size(), valid_public_keys_cache);
       }
       if (outs.back().size() < fake_outputs_count + 1)
       {
@@ -14748,7 +14757,7 @@ bool wallet2::import_key_images(signed_tx_set & signed_tx, size_t offset, bool o
   would enable the 3rd party to deduce that a tx is spending an output at least
   X old when the key image is included in the chain.
 */
-void wallet2::process_background_cache(const background_sync_data_t &background_sync_data, const hashchain &background_synced_chain, uint64_t last_block_reward)
+void wallet2::process_background_cache(const background_sync_data_t &background_sync_data, const hashchain &background_synced_chain, uint64_t last_block_reward, const fund_output_index &background_index)
 {
   // We expect the spend key to be in a decrypted state while
   // m_processing_background_cache is true
@@ -14835,7 +14844,12 @@ void wallet2::process_background_cache(const background_sync_data_t &background_
   }
 
   m_blockchain = background_synced_chain;
-  m_fund_output_index.clear(); // Background cache does not carry authenticated index state.
+  // Keep the index only when it covers exactly this chain (same length, same tip hash).
+  if (m_blockchain.size() > m_blockchain.offset() &&
+      background_index.complete(m_blockchain.size(), m_blockchain[m_blockchain.size()-1]))
+    m_fund_output_index = background_index;
+  else
+    m_fund_output_index.clear();
   m_last_block_reward = last_block_reward;
 
   MDEBUG("Finished processing background sync data");
@@ -15096,6 +15110,7 @@ void wallet2::stop_background_sync(const epee::wipeable_string &wallet_password,
   const background_sync_data_t background_sync_data = m_background_sync_data;
   const hashchain background_synced_chain = m_blockchain;
   const uint64_t last_block_reward = m_last_block_reward;
+  const fund_output_index background_index = m_fund_output_index;
 
   if (m_background_sync_type == BackgroundSyncCustomPassword && !m_wallet_file.empty())
   {
@@ -15114,7 +15129,7 @@ void wallet2::stop_background_sync(const epee::wipeable_string &wallet_password,
     keys_reencryptor = epee::misc_utils::create_scope_leave_handler([&, this]{encrypt_keys(wallet_password);});
 
   // Now we can use the decrypted spend key to process background cache
-  process_background_cache(background_sync_data, background_synced_chain, last_block_reward);
+  process_background_cache(background_sync_data, background_synced_chain, last_block_reward, background_index);
 
   // Reset the background cache after processing
   reset_background_sync_data(m_background_sync_data);

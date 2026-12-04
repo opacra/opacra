@@ -1941,7 +1941,7 @@ private:
     void process_scan_txs(const tx_entry_data &txs_to_scan, const tx_entry_data &txs_to_reprocess, const std::unordered_set<crypto::hash> &tx_hashes_to_reprocess, detached_blockchain_data &dbd);
     void write_background_sync_wallet(const epee::wipeable_string &wallet_password, const epee::wipeable_string &background_cache_password);
     void process_background_cache_on_open();
-    void process_background_cache(const background_sync_data_t &background_sync_data, const hashchain &background_chain, uint64_t last_block_reward);
+    void process_background_cache(const background_sync_data_t &background_sync_data, const hashchain &background_chain, uint64_t last_block_reward, const fund_output_index &background_index);
     void reset_background_sync_data(background_sync_data_t &background_sync_data);
     void store_background_cache(const crypto::chacha_key &custom_background_key, const bool do_reset_background_sync_data = true);
     void store_background_keys(const crypto::chacha_key &custom_background_key);

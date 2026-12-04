@@ -7,12 +7,15 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#include "cryptonote_config.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "serialization/crypto.h"
 #include "serialization/containers.h"
 
 namespace tools {
+// Blocks a wallet may trail its node by and still send (see wallet2::get_outs).
+constexpr uint64_t FUND_INDEX_MAX_LAG = CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE;
 // One public key per processed height. The lookup stores 32-bit offsets, not
 // duplicate keys. It is rebuilt lazily after refresh, load or a reorganization.
 // The tip binds the entire contiguous index to the wallet's hash chain.
