@@ -1237,6 +1237,9 @@ private:
     uint64_t get_blockchain_current_height() const { return m_light_wallet_blockchain_height ? m_light_wallet_blockchain_height : m_blockchain.size(); }
     void rescan_spent();
     void rescan_blockchain(bool hard, bool refresh = true, bool keep_key_images = false);
+    // True when the wallet has synced blocks but its fund-output index doesn't cover them
+    // (cache from an older version, or a reset hash chain): sending waits for a full rescan.
+    bool fund_output_index_needs_rescan() const;
     bool is_transfer_unlocked(const transfer_details& td);
     bool is_transfer_unlocked(uint64_t unlock_time, uint64_t block_height);
 

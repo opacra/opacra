@@ -1166,6 +1166,11 @@ bool WalletImpl::rescanBlockchain()
     return status() == Status_Ok;
 }
 
+bool WalletImpl::needsFullRescan() const
+{
+    return m_wallet->fund_output_index_needs_rescan();
+}
+
 void WalletImpl::rescanBlockchainAsync()
 {
     if (checkBackgroundSync("cannot rescan blockchain"))

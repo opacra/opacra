@@ -751,6 +751,13 @@ struct Wallet
     virtual void rescanBlockchainAsync() = 0;
 
     /**
+     * @brief needsFullRescan - true when the wallet must rescan the blockchain once before it
+     *                          can send (a cache written by an older version, or a reset hash
+     *                          chain), so it can rebuild its record of the fund's outputs
+     */
+    virtual bool needsFullRescan() const { return false; }
+
+    /**
      * @brief setAutoRefreshInterval - setup interval for automatic refresh.
      * @param seconds - interval in millis. if zero or less than zero - automatic refresh disabled;
      */

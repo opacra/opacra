@@ -7452,6 +7452,14 @@ void wallet2::rescan_spent()
   }
 }
 //----------------------------------------------------------------------------------------------------
+bool wallet2::fund_output_index_needs_rescan() const
+{
+  if (m_light_wallet || m_blockchain.size() <= 1)
+    return false;
+  return !(m_blockchain.size() > m_blockchain.offset() &&
+           m_fund_output_index.complete(m_blockchain.size(), m_blockchain[m_blockchain.size()-1]));
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::rescan_blockchain(bool hard, bool refresh, bool keep_key_images)
 {
   CHECK_AND_ASSERT_THROW_MES(!hard || !keep_key_images, "Cannot preserve key images on hard rescan");
