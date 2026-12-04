@@ -88,7 +88,7 @@ namespace coin_network
   {
     switch (nettype)
     {
-      case cryptonote::MAINNET: return 1794127630;  // dns min serial (make_genesis.py)
+      case cryptonote::MAINNET: return 1796321573;  // dns min serial (v1.0.2: published 3 Dec 2026)
       case cryptonote::TESTNET: return 1793023826;  // dns min serial (make_genesis.py)
       default:                  return 0;
     }
